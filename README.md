@@ -11,6 +11,7 @@ Music genres drawn as rails through time. Each genre is a line that branches off
 - **Tune and travel.** Drag sideways to change genre, down to move through the years.
 - **Start anywhere.** Search takes a genre (`drill`), an artist or DJ (`tiësto`), a place (`detroit`), a year, or a night (`pirate station 2013`).
 - **Move on.** `↓` plays the next record further down the same rail.
+- **Leave it running.** The next few records are found and fetched ahead, so moving on is instant and a phone carries on with its screen off, with the title, sleeve and next button on the lock screen.
 - **Ride.** The chart carries you forward in time, taking switches onto genres that grew out of the one you are on. `♥` pulls it towards what you keep.
 - **See the record.** Tap the sleeve and it is printed as halftone dots in four inks. The dots are particles: they leave the sleeve and become a globe of spectrum hoops, a record whose grooves are the song's loudness, a landscape, the genre's name. The preview is measured first (tempo, beats, spectrum), so everything moves on the song's own beat.
 

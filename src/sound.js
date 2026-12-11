@@ -109,6 +109,37 @@ export async function findArtist(name, hints = []) {
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
+// Preview files fetched ahead of need. The scene measures them, and the player
+// can start one at once from memory, which is what lets a phone with its
+// screen off go on to the next record without waiting on the network.
+const files = new Map();  // preview url -> Promise of its bytes, or of null
+const ready = new Map();  // preview url -> a local address for those bytes
+let current = '';         // what the player is on: never thrown away
+
+export function previewFile(url) {
+  if (!files.has(url)) {
+    files.set(url, fetch(url).then((res) => (res.ok ? res.arrayBuffer() : null)).catch(() => null).then((file) => {
+      if (!file) files.delete(url); // a bad moment: ask again next time
+      return file;
+    }));
+    for (const old of [...files.keys()].slice(0, Math.max(0, files.size - 8))) {
+      if (ready.has(old) && ready.get(old) === current) continue;
+      files.delete(old);
+      if (ready.has(old)) URL.revokeObjectURL(ready.get(old));
+      ready.delete(old);
+    }
+  }
+  return files.get(url);
+}
+
+// Have a track's sound in hand before it is asked for.
+export function warm(track) {
+  const url = track.preview;
+  previewFile(url).then((file) => {
+    if (file && files.has(url) && !ready.has(url)) ready.set(url, URL.createObjectURL(new Blob([file], { type: 'audio/mp4' })));
+  });
+}
+
 // MusicBrainz turns anonymous callers away with "busy" quite often; a second
 // try a moment later usually gets through.
 async function musicbrainz(kind, query) {
@@ -217,18 +248,35 @@ export class Player {
     this.track = null;
     this.quiet = silence();
     this.onChange = onChange;
-    const real = (state) => () => { if (this.track && this.audio.src === this.track.preview) this.onChange(state); };
+    const mine = () => this.track && (this.audio.src === this.track.preview || this.audio.src === ready.get(this.track.preview));
+    const real = (state) => () => { if (mine()) this.onChange(state); };
     this.audio.addEventListener('ended', real('ended'));
     this.audio.addEventListener('playing', real('playing'));
     this.audio.addEventListener('waiting', real('loading'));
     this.audio.addEventListener('pause', real('paused'));
-    this.audio.addEventListener('error', real('failed'));
+    this.audio.addEventListener('error', () => {
+      if (!mine()) return;
+      if (this.audio.src === this.track.preview) return this.onChange('failed');
+      // the copy in memory would not play: go back to the address it came from
+      ready.delete(this.track.preview);
+      if (this.on) this.start(this.track.preview);
+    });
   }
 
   get playing() { return this.on && !this.audio.paused && !!this.track; }
 
+  // Whether this very track is coming out of the speaker now.
+  sounding(track) { return this.playing && this.track === track; }
+
+  // The fetched copy if there is one, unless the original is already loaded.
+  source(track) {
+    const file = ready.get(track.preview);
+    return !file || this.audio.src === track.preview ? track.preview : file;
+  }
+
   start(src) {
     if (this.audio.src !== src) this.audio.src = src;
+    current = src;
     const started = this.audio.play();
     if (!started) return;
     started.catch((err) => {
@@ -242,7 +290,7 @@ export class Player {
   // element is allowed to play whatever comes next.
   switchOn() {
     this.on = true;
-    this.start(this.track ? this.track.preview : this.quiet);
+    this.start(this.track ? this.source(this.track) : this.quiet);
     if (this.track) this.onChange('loading');
   }
 
@@ -255,7 +303,7 @@ export class Player {
     this.track = track;
     if (!this.on || !track) return;
     this.onChange('loading');
-    this.start(track.preview);
+    this.start(this.source(track));
   }
 
   stop() {

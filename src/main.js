@@ -1,5 +1,5 @@
 import { buildLayout, primaryParents, timeU, yearAtU, YEAR0, YEAR1 } from './layout.js';
-import { findArtist, Player, spelling, tracksFor } from './sound.js';
+import { findArtist, Player, spelling, tracksFor, warm } from './sound.js';
 import { lookup, norm, parseQuery, placeMatch, rankGenres } from './search.js';
 import { Scene } from './scene.js';
 import { analyse } from './vibe.js';
@@ -52,9 +52,11 @@ const player = new Player((what) => {
   }
 });
 let queue = [], queueAt = 0, panelKey = '', panelGenre = '';
+let playing = null;               // where the queue came from: { g, year, key }. The needle may have moved on.
+let lineup = [];                  // the next stops, records found ahead of time: { id, year, tracks }
 let trackTimer = 0, sproutTimer = 0, hashTimer = 0, toastTimer = 0, aboutTimer = 0, rideTimer = 0, aheadTimer = 0;
 let stage = null, staged = false; // the scene that shows a record, and whether it is open
-let ride = null;                  // the chart is carrying the listener: { stops, next, streak, seen }
+let ride = null;                  // the chart is carrying the listener: { stops, streak, seen }
 let hurry = false;                // the needle was sent somewhere, not dragged: no need to wait for it to settle
 let arrivedAt = 0;
 const heard = new Set();          // previews already played, so an artist's records do not repeat
@@ -261,7 +263,7 @@ function draw(t) {
     ctx.stroke();
     ctx.fillStyle = INK;
     for (const [x, y] of stops) ctx.fillRect(x - 3.5, y - 3.5, 7, 7);
-    const next = ride.next && spot(ride.next);
+    const next = lineup[0] && spot(lineup[0]);
     if (next) {
       ctx.strokeStyle = INK;
       ctx.lineWidth = 2;
@@ -402,7 +404,7 @@ function frame(t) {
   const next = pickFocus();
   if (next !== focus) focus = next;
   refreshPanel();
-  if (staged) stage.render(t, player.audio, player.playing && player.audio.src === queue[queueAt]?.preview);
+  if (staged) stage.render(t, player.audio, player.sounding(queue[queueAt]));
   else draw(t);
   requestAnimationFrame(frame);
 }
@@ -488,16 +490,13 @@ function refreshPanel() {
 
 async function loadTracks(g, year, key) {
   hurry = false;
+  if (playing?.key === key && queue.length) return; // already playing from here
   // on a pinned artist's own rails the records are theirs
   const own = lens?.kind === 'artist' && lens.set.has(g.id) && lens.tracks.length > 0;
   if (!own) $('match').textContent = 'looking for a record…';
   const list = own ? nearestTracks(lens.tracks, year) : await tracksFor(g, year);
   if (key !== panelKey) return;
-  queue = list;
-  queueAt = 0;
-  failures = 0;
-  showTrack();
-  arrived();
+  setQueue(g, year, list);
 }
 
 function showTrack() {
@@ -515,13 +514,32 @@ function showTrack() {
   }
   $('title').textContent = track.title;
   $('artist').textContent = `${track.artist}${track.year ? ' · ' + track.year : ''}`;
-  if (track.pinned) $('match').textContent = track.year === yearNow() ? `their ${track.year}` : `their nearest record to ${yearNow()}`;
-  else $('match').textContent = track.sure ? `tagged ${focus.g.name.toLowerCase()}` : 'matched by name, may be off';
+  if (track.pinned) $('match').textContent = track.year === playing.year ? `their ${track.year}` : `their nearest record to ${playing.year}`;
+  else $('match').textContent = track.sure ? `tagged ${playing.g.name.toLowerCase()}` : 'matched by name, may be off';
   if (track.art) $('art').src = track.art; else $('art').removeAttribute('src');
   $('like').setAttribute('aria-pressed', String(likes.some((l) => l.preview === track.preview)));
   heard.add(track.preview);
   player.play(track);
+  announce(track);
   stageTrack();
+}
+
+// What the phone shows on its lock screen, and what its buttons there do.
+function announce(track) {
+  if (!('mediaSession' in navigator) || !window.MediaMetadata) return;
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: track.title,
+    artist: track.artist,
+    album: `${playing.g.name} · ${playing.year}`,
+    artwork: track.art ? [{ src: track.art, sizes: '300x300', type: 'image/jpeg' }] : [],
+  });
+}
+
+if ('mediaSession' in navigator) {
+  const on = (name, fn) => { try { navigator.mediaSession.setActionHandler(name, fn); } catch { /* not offered here */ } };
+  on('nexttrack', () => advance(true));
+  on('play', () => setSound(true));
+  on('pause', () => setSound(false));
 }
 
 function nextTrack() {
@@ -538,66 +556,160 @@ function goTo(id, year) {
   flyTo(id, year);
 }
 
-const onOwnRail = () => lens?.kind === 'artist' && focus && lens.set.has(focus.id) && lens.tracks.length > 0;
+const ownRail = (id) => lens?.kind === 'artist' && lens.set.has(id) && lens.tracks.length > 0;
+
+// Some way further down the sheet. Before 1950 the years are squeezed
+// together, so a step there covers more of them.
+const laterYear = (year, steps) => Math.max(year + 1, Math.round(yearAtU(timeU(year) + steps)));
+
+// The next few stops are worked out ahead, and their records found, so that
+// moving on does not wait for a search. It is also what lets a phone carry on
+// with its screen off: a page in the background cannot animate or be relied on
+// to search, but it can start a record it already has.
+function lineUp() {
+  const here = { id: playing.g.id, year: playing.year };
+  if (lineup[0]?.id === here.id && lineup[0].year === here.year) lineup.shift();
+  else lineup = [];
+  extend(here);
+}
+
+function extend(here) {
+  let last = lineup[lineup.length - 1] || here;
+  let streak = ride ? ride.streak : 0;
+  for (let i = 0, prev = here; i < lineup.length; prev = lineup[i++]) streak = lineup[i].id === prev.id ? streak + 1 : 0;
+  const seen = ride && new Set([...ride.seen, ...lineup.map((stop) => stop.id)]);
+  while (lineup.length < (ride ? 3 : 2) && !last.fresh) {
+    let next = null;
+    if (ride) next = planNext(byId.get(last.id), last.year, streak, seen);
+    else if (ownRail(last.id)) {
+      // an artist's rail: on to the next year they put a record out
+      const from = last === here ? Math.max(last.year, queue[queueAt]?.year || 0) : last.year;
+      const year = lens.trackYears.find((y) => y > from);
+      if (year) next = { id: last.id, year };
+    } else if (laterYear(last.year, 1) <= NOW) next = { id: last.id, year: laterYear(last.year, 1) };
+    if (!next) break;
+    if (ownRail(next.id)) next.tracks = nearestTracks(lens.tracks, next.year);
+    streak = next.id === last.id ? streak + 1 : 0;
+    if (seen) seen.add(next.id);
+    lineup.push(next);
+    last = next;
+  }
+  fill();
+}
+
+// Finds the records for the stops ahead, one at a time and unhurried, and
+// fetches the sound of the very next one.
+function fill() {
+  clearTimeout(aheadTimer);
+  if (lineup[0]?.tracks?.[0]) warm(lineup[0].tracks[0]);
+  const todo = lineup.find((stop) => !stop.tracks);
+  if (!todo) return;
+  aheadTimer = setTimeout(async () => {
+    const list = await tracksFor(byId.get(todo.id), todo.year);
+    if (!lineup.includes(todo)) return;
+    todo.tracks = list;
+    fill();
+  }, todo !== lineup[0] ? 3500 : ride ? 3000 : 8000);
+}
 
 // The next record is always further down the line: a later year on this rail
 // (for a pinned artist, their next record), or wherever the ride goes next.
 // Only at the end of the line does it go round what is here.
 function advance(byHand = false) {
-  if (!focus) return;
-  if (ride) return rideOn(byHand);
-  const year = Math.round(yearAtU(cam.tu));
-  if (onOwnRail()) {
+  if (!playing) {
+    if (focus) goTo(focus.id, laterYear(Math.round(yearAtU(cam.tu)), 1));
+    return;
+  }
+  if (ride) {
+    if (dragging) return rideAfter(3000); // the listener is steering: wait
+    if (byHand && performance.now() - arrivedAt < 8000 && queue.length) {
+      passed.set(playing.g.id, (passed.get(playing.g.id) || 0) + 1);
+      toast(`Less ${playing.g.name} from here on.`);
+    }
+    if (lineup[0]?.fresh) toast(`End of the line. On to ${byId.get(lineup[0].id).name}, from its start.`);
+  } else if (ownRail(playing.g.id)) {
+    // another of theirs from the same year first
     const now = queue[queueAt];
     const same = queue.findIndex((t) => now && t.year === now.year && !heard.has(t.preview));
     if (same >= 0) {
       queueAt = same;
       return showTrack();
     }
-    const later = lens.trackYears.find((y) => y > Math.max(year, now?.year || 0));
-    if (later) return goTo(focus.id, later);
-    return nextTrack();
   }
-  const later = laterYear(year, 1);
-  if (later > NOW) return nextTrack();
-  goTo(focus.id, later);
+  moveOn(0);
 }
 
-// Some way further down the sheet. Before 1950 the years are squeezed
-// together, so a step there covers more of them.
-const laterYear = (year, steps) => Math.max(year + 1, Math.round(yearAtU(timeU(year) + steps)));
+function moveOn(tries) {
+  if (!lineup.length) extend({ id: playing.g.id, year: playing.year });
+  const next = lineup[0];
+  if (next?.tracks?.length) return jumpTo(next);
+  if (!document.hidden) {
+    // nothing found ahead yet: send the needle and let it look on arrival
+    if (ride) {
+      if (!next) return;
+      goTo(next.id, next.year);
+      return rideAfter(30000); // in case nothing arrives
+    }
+    const later = laterYear(Math.round(yearAtU(cam.tu)), 1);
+    if (later > NOW || !focus) return nextTrack();
+    return goTo(focus.id, later);
+  }
+  // In the background nothing animates, so the record has to be in hand
+  // before the needle is moved. A stop with nothing to play is passed over.
+  if (!next) return nextTrack();
+  if (tries > 5) return;
+  tracksFor(byId.get(next.id), next.year).then((list) => {
+    if (lineup[0] !== next) return;
+    next.tracks = list;
+    if (!list.length) {
+      lineup.shift();
+      extend(next);
+    }
+    moveOn(tries + 1);
+  });
+}
 
-// A record has been found (or not) for where the needle stopped.
+// Arrive somewhere with its records already known.
+function jumpTo(stop) {
+  hurry = true;
+  flyTo(stop.id, stop.year);
+  if (document.hidden) { cam.x = cam.tx; cam.u = cam.tu; }
+  setQueue(byId.get(stop.id), stop.year, stop.tracks);
+}
+
+function setQueue(g, year, list) {
+  playing = { g, year, key: `${g.id}|${year}` };
+  queue = list;
+  queueAt = 0;
+  failures = 0;
+  showTrack();
+  arrived();
+}
+
+// A record has been found (or not) for a stop.
 function arrived() {
   arrivedAt = performance.now();
-  clearTimeout(aheadTimer);
-  if (!focus) return;
-  const g = focus.g, year = yearNow();
-  if (!ride) {
-    // someone who stays this long will want the next year: have it found already
-    if (!onOwnRail() && year < NOW) aheadTimer = setTimeout(() => tracksFor(g, laterYear(year, 1)), 12000);
-    return;
+  if (!playing) return;
+  if (ride) {
+    const last = ride.stops[ride.stops.length - 1];
+    if (!last || last.id !== playing.g.id || last.year !== playing.year) {
+      ride.streak = last && last.id === playing.g.id ? ride.streak + 1 : 0;
+      ride.stops.push({ id: playing.g.id, year: playing.year });
+      if (ride.stops.length > 80) ride.stops.shift();
+    }
+    ride.seen.add(playing.g.id);
   }
-  const last = ride.stops[ride.stops.length - 1];
-  if (!last || last.id !== g.id || last.year !== year) {
-    ride.streak = last && last.id === g.id ? ride.streak + 1 : 0;
-    ride.stops.push({ id: g.id, year });
-    if (ride.stops.length > 80) ride.stops.shift();
-  }
-  ride.seen.add(g.id);
-  ride.next = planNext(g, year);
+  lineUp();
   showRide();
-  const next = byId.get(ride.next.id);
-  if (!(lens?.kind === 'artist' && lens.set.has(next.id))) aheadTimer = setTimeout(() => tracksFor(next, ride.next.year), 3000);
   // with nothing to hear there is no reason to stay, unless iTunes needs a rest
-  rideAfter(queue.length ? (player.on ? LISTEN + 8000 : 9000) : queue.limited ? 20000 : 2500);
+  if (ride) rideAfter(queue.length ? (player.on ? LISTEN + 8000 : 9000) : queue.limited ? 20000 : 2500);
 }
 
 // ---------- the ride ----------
 
 function rideAfter(ms) {
   clearTimeout(rideTimer);
-  rideTimer = setTimeout(rideOn, ms);
+  rideTimer = setTimeout(() => advance(), ms);
 }
 
 function pickOne(options) {
@@ -609,10 +721,11 @@ function pickOne(options) {
   return options[options.length - 1];
 }
 
-// Where the ride goes from here. Time only moves forward. It can stay on the
+// Where the ride goes from a stop. Time only moves forward. It can stay on the
 // rail, take a switch onto a rail that came out of this one, or cross to a
 // relative; what the listener kept pulls it, what they skipped at once pushes it.
-function planNext(g, year) {
+// `streak` is how many stops in a row it has already stayed on this rail.
+function planNext(g, year, streak, seen) {
   const liked = new Set(likes.map((l) => l.id));
   const wanted = new Set(suggestions());
   const taste = (id) => {
@@ -620,12 +733,12 @@ function planNext(g, year) {
     if (wanted.has(id)) w *= 2.5;
     if (liked.has(id)) w *= 1.6;
     if (lens?.set.has(id)) w *= 3;
-    if (ride.seen.has(id)) w *= 0.12;
+    if (seen.has(id)) w *= 0.12;
     return w / (1 + 2 * (passed.get(id) || 0));
   };
   if (year >= NOW) {
     // end of the line: start again at the beginning of something not yet heard
-    const pool = (lens ? lens.ids : wanted.size ? [...wanted] : []).filter((id) => !ride.seen.has(id) && byId.get(id)?.year);
+    const pool = (lens ? lens.ids : wanted.size ? [...wanted] : []).filter((id) => !seen.has(id) && byId.get(id)?.year);
     const from = pool.length ? pool : dated.slice().sort((a, b) => b.pop - a.pop).slice(0, 300).map((x) => x.id);
     const id = pickOne(from.map((x) => ({ id: x, w: taste(x) }))).id;
     return { id, year: Math.min(NOW, byId.get(id).year + 1), fresh: true };
@@ -638,45 +751,31 @@ function planNext(g, year) {
   // its origins, and rails that branch from the same place
   const kin = [...g.parents, ...(branches.get(primary.get(g.id)) || [])]
     .filter((id) => exists(id) && byId.get(id).year < later).map((id) => ({ id, year: later, w: taste(id) }));
-  const ways = [{ list: [{ id: g.id, year: later, w: 1 }], w: 1.6 / (1 + ride.streak) / (1 + 2 * (passed.get(g.id) || 0)) }];
+  const ways = [{ list: [{ id: g.id, year: later, w: 1 }], w: 1.6 / (1 + streak) / (1 + 2 * (passed.get(g.id) || 0)) }];
   if (switches.length) ways.push({ list: switches, w: 2.2 });
   if (kin.length) ways.push({ list: kin, w: 0.4 });
   const { id, year: when } = pickOne(pickOne(ways).list);
   return { id, year: when };
 }
 
-function rideOn(byHand = false) {
-  if (!ride || !focus) return;
-  if (dragging) return rideAfter(3000); // the listener is steering: wait
-  if (byHand === true && performance.now() - arrivedAt < 8000 && queue.length) {
-    passed.set(focus.id, (passed.get(focus.id) || 0) + 1);
-    toast(`Less ${focus.g.name} from here on.`);
-  }
-  const next = ride.next || planNext(focus.g, yearNow());
-  ride.next = null;
-  if (next.fresh) toast(`End of the line. On to ${byId.get(next.id).name}, from its start.`);
-  goTo(next.id, next.year);
-  showRide();
-  rideAfter(30000); // in case nothing arrives
-}
-
 function showRide() {
-  const next = ride?.next && byId.get(ride.next.id);
+  const next = ride && lineup[0] && byId.get(lineup[0].id);
   $('ride').setAttribute('aria-pressed', String(!!ride));
   $('ridelabel').textContent = ride ? 'Riding' : 'Ride the rails';
   $('ridenote').textContent = !ride ? 'let it carry you'
-    : next ? `next: ${next.name}, ${ride.next.year} · tap to get off` : 'tap to get off';
+    : next ? `next: ${next.name}, ${lineup[0].year} · tap to get off` : 'tap to get off';
 }
 
 // Called from a tap, so the sound can be switched on with it.
 function setRide(on) {
   clearTimeout(rideTimer);
-  ride = on ? { stops: [], next: null, streak: 0, seen: new Set() } : null;
+  ride = on ? { stops: [], streak: 0, seen: new Set() } : null;
+  lineup = []; // the way ahead is a different one now
   if (on) {
     if (!player.on) setSound(true);
     toast('Riding. ♥ pulls it towards what you keep, ↓ moves on, and you can still steer.');
-    if (focus && panelKey === `${focus.id}|${yearNow()}`) arrived();
   }
+  if (playing) arrived();
   showRide();
 }
 
@@ -701,17 +800,18 @@ function tempoOf(g) {
 // Hands the scene whatever is on the card now. The preview is measured on the
 // side; until that is done the scene moves by guesswork.
 function stageTrack() {
-  if (!staged || !focus) return;
+  const at = playing || (focus && { g: focus.g, year: yearNow() });
+  if (!staged || !at) return;
   const track = queue[queueAt];
-  $('scenewhere').textContent = `${focus.g.name} · ${yearNow()}`;
-  $('scenetitle').textContent = track ? track.title : focus.g.name;
+  $('scenewhere').textContent = `${at.g.name} · ${at.year}`;
+  $('scenetitle').textContent = track ? track.title : at.g.name;
   $('sceneartist').textContent = track ? `${track.artist}${track.year ? ' · ' + track.year : ''}` : 'no preview here';
   $('scenevibe').textContent = track ? 'listening…' : '';
   $('scenelike').setAttribute('aria-pressed', $('like').getAttribute('aria-pressed'));
-  const key = track ? track.preview : focus.id;
-  stage.setTrack({ key, art: track?.art, word: focus.g.name, colour: focus.color });
+  const key = track ? track.preview : at.g.id;
+  stage.setTrack({ key, art: track?.art, word: at.g.name, colour: layout.nodes.get(at.g.id)?.color || INK });
   if (!track) return;
-  analyse(track.preview, tempoOf(focus.g)).then((heardIt) => {
+  analyse(track.preview, tempoOf(at.g)).then((heardIt) => {
     if (queue[queueAt] !== track) return;
     stage.setAnalysis(key, heardIt);
     $('scenevibe').textContent = heardIt ? heardIt.words.join(' · ') : 'could not read this one, so it moves by guesswork';
@@ -993,6 +1093,8 @@ function setLens(next) {
   if (lens?.kind === 'place' && next?.kind !== 'place') cam.tz = 1;
   lens = next;
   panelKey = ''; // the card and the record are worked out again
+  playing = null;
+  lineup = [];
   $('pin').hidden = !lens;
   if (!lens) return;
   $('pinname').textContent = lens.name;
@@ -1073,10 +1175,10 @@ $('scenelike').onclick = () => {
 };
 $('like').onclick = () => {
   const track = queue[queueAt];
-  if (!track || !focus) return;
+  if (!track || !playing) return;
   const at = likes.findIndex((l) => l.preview === track.preview);
   if (at >= 0) likes.splice(at, 1);
-  else likes.push({ id: focus.id, year: yearNow(), title: track.title, artist: track.artist, art: track.art, preview: track.preview });
+  else likes.push({ id: playing.g.id, year: playing.year, title: track.title, artist: track.artist, art: track.art, preview: track.preview });
   localStorage.setItem('rails.likes', JSON.stringify(likes));
   $('like').setAttribute('aria-pressed', String(at < 0));
   refreshNext();

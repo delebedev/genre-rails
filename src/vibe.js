@@ -1,3 +1,5 @@
+import { previewFile } from './sound.js';
+
 // Listens to a whole preview before it is shown: the file is fetched and
 // decoded on the side (the audio element that plays it is left alone), then
 // measured for tempo, where the beats fall, and how loud each part of the
@@ -160,9 +162,9 @@ export function analyse(url, hint) {
   if (!done.has(url)) {
     done.set(url, (async () => {
       try {
-        const res = await fetch(url);
-        if (!res.ok) return null;
-        return measure(await decode(await res.arrayBuffer()), hint);
+        const file = await previewFile(url);
+        // decoding takes the bytes away, and the player may still want them
+        return file ? measure(await decode(file.slice(0)), hint) : null;
       } catch {
         return null;
       }
