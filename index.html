@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Rails - how one sound turned into the next</title>
+<meta name="description" content="Music genres drawn as rails through time. Tune across genres, move through the years, hear what was playing. Start from a genre, an artist, a city or a year.">
+<meta property="og:title" content="Rails - how one sound turned into the next">
+<meta property="og:description" content="Music genres drawn as rails through time. Tune across genres, move through the years, hear what was playing.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#f0e9d6">
+<link rel="stylesheet" href="src/style.css">
+</head>
+<body>
+<canvas id="chart" aria-label="Music genres drawn as rails through time"></canvas>
+
+<form id="search" autocomplete="off">
+  <input id="q" type="search" placeholder="drill, tiësto, detroit, pirate station 2013" aria-label="Search for a starting point">
+  <ul id="hits" hidden></ul>
+</form>
+
+<aside id="now">
+  <div id="pin" hidden>
+    <div class="pinhead"><b id="pinname"></b><button id="unpin" type="button" title="Let go">&times;</button></div>
+    <p id="pinnote"></p>
+    <div id="pinrails"></div>
+  </div>
+  <p class="where" id="where"></p>
+  <h1 id="name">&nbsp;</h1>
+  <p class="about" id="about"></p>
+  <div class="track">
+    <img id="art" alt="">
+    <div class="tt"><b id="title">&nbsp;</b><span id="artist"></span><i id="match"></i></div>
+    <button id="like" type="button" title="Keep this one" aria-pressed="false">&#9829;</button>
+    <button id="skip" type="button" title="Move on: the next record further down the line">&darr;</button>
+  </div>
+  <button id="sound" type="button">Turn the sound on</button>
+  <button id="ride" type="button" aria-pressed="false"><b id="ridelabel">Ride the rails</b><span id="ridenote">let it carry you</span></button>
+  <div class="kin"><span>from</span><div id="from"></div></div>
+  <div class="kin"><span>led to</span><div id="to"></div></div>
+  <div class="kin" id="nextwrap" hidden><span>try next</span><div id="next"></div></div>
+  <p class="out"><a id="wiki" target="_blank" rel="noopener">Wikipedia</a><a id="shorts" target="_blank" rel="noopener">Shorts</a><a href="../">more made things</a></p>
+  <p class="credit">Genres and their origins from Wikipedia infoboxes (CC BY-SA). Records found through MusicBrainz, previews from iTunes.</p>
+</aside>
+
+<p id="hint">drag across to change genre, down to move through time &middot; pinch or &#8984;-scroll to zoom</p>
+<div id="toast" hidden></div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

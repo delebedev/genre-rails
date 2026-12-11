@@ -1,0 +1,11 @@
+{
+  // Rails is published at dlebedev.com/made/rails/ as static files.
+  // tools/publish.sh builds dist/ and deploys; the blog on the same domain is a
+  // separate Cloudflare Pages project and is not touched.
+  "name": "made-rails",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./dist" },
+  "routes": [{ "pattern": "dlebedev.com/made/rails*", "zone_name": "dlebedev.com" }],
+  "workers_dev": false,
+  "preview_urls": false
+}
