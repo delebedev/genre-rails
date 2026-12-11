@@ -29,7 +29,7 @@
   <h1 id="name">&nbsp;</h1>
   <p class="about" id="about"></p>
   <div class="track">
-    <img id="art" alt="">
+    <div id="see" role="button" tabindex="0" title="See this record"><img id="art" alt=""><i>&#10530;</i></div>
     <div class="tt"><b id="title">&nbsp;</b><span id="artist"></span><i id="match"></i></div>
     <button id="like" type="button" title="Keep this one" aria-pressed="false">&#9829;</button>
     <button id="skip" type="button" title="Move on: the next record further down the line">&darr;</button>
@@ -42,6 +42,17 @@
   <p class="out"><a id="wiki" target="_blank" rel="noopener">Wikipedia</a><a id="shorts" target="_blank" rel="noopener">Shorts</a><a href="../">more made things</a></p>
   <p class="credit">Genres and their origins from Wikipedia infoboxes (CC BY-SA). Records found through MusicBrainz, previews from iTunes.</p>
 </aside>
+
+<div id="scene" hidden>
+  <canvas id="stage"></canvas>
+  <div class="proof"><i></i><i></i><i></i><i></i><span id="scenewhere"></span></div>
+  <button id="sceneclose" type="button" title="Back to the chart">&times;</button>
+  <div class="scenecap"><b id="scenetitle"></b><span id="sceneartist"></span><em id="scenevibe"></em></div>
+  <div class="scenebtns">
+    <button id="scenelike" type="button" title="Keep this one" aria-pressed="false">&#9829;</button>
+    <button id="sceneskip" type="button" title="Move on">&darr;</button>
+  </div>
+</div>
 
 <p id="hint">drag across to change genre, down to move through time &middot; pinch or &#8984;-scroll to zoom</p>
 <div id="toast" hidden></div>

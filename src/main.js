@@ -1,6 +1,8 @@
 import { buildLayout, primaryParents, timeU, yearAtU, YEAR0, YEAR1 } from './layout.js';
 import { findArtist, Player, spelling, tracksFor } from './sound.js';
 import { lookup, norm, parseQuery, placeMatch, rankGenres } from './search.js';
+import { Scene } from './scene.js';
+import { analyse } from './vibe.js';
 
 // The chart is a fixed needle over a sliding sheet: a horizontal line marks
 // "now playing", dragging the sheet sideways tunes across genres and dragging
@@ -51,6 +53,7 @@ const player = new Player((what) => {
 });
 let queue = [], queueAt = 0, panelKey = '', panelGenre = '';
 let trackTimer = 0, sproutTimer = 0, hashTimer = 0, toastTimer = 0, aboutTimer = 0, rideTimer = 0, aheadTimer = 0;
+let stage = null, staged = false; // the scene that shows a record, and whether it is open
 let ride = null;                  // the chart is carrying the listener: { stops, next, streak, seen }
 let hurry = false;                // the needle was sent somewhere, not dragged: no need to wait for it to settle
 let arrivedAt = 0;
@@ -399,7 +402,8 @@ function frame(t) {
   const next = pickFocus();
   if (next !== focus) focus = next;
   refreshPanel();
-  draw(t);
+  if (staged) stage.render(t, player.audio, player.playing && player.audio.src === queue[queueAt]?.preview);
+  else draw(t);
   requestAnimationFrame(frame);
 }
 
@@ -506,6 +510,7 @@ function showTrack() {
     $('art').removeAttribute('src');
     player.stop();
     $('like').setAttribute('aria-pressed', 'false');
+    stageTrack();
     return;
   }
   $('title').textContent = track.title;
@@ -516,6 +521,7 @@ function showTrack() {
   $('like').setAttribute('aria-pressed', String(likes.some((l) => l.preview === track.preview)));
   heard.add(track.preview);
   player.play(track);
+  stageTrack();
 }
 
 function nextTrack() {
@@ -674,6 +680,62 @@ function setRide(on) {
   showRide();
 }
 
+// ---------- the record, seen ----------
+
+// Genres that are partly defined by their tempo. A breakbeat at 165 also
+// lines up at two thirds of that, so the listener is told what to expect.
+const TEMPOS = [['hip-hop', 92], ['hip hop', 92], ['drum and bass', 172], ['jungle', 165], ['breakcore', 180],
+  ['hardcore', 170], ['gabber', 180], ['footwork', 160], ['juke', 160], ['dubstep', 140], ['grime', 140],
+  ['trance', 138], ['hardstyle', 150], ['techno', 130], ['uk garage', 132], ['step garage', 132],
+  ['speed garage', 134], ['house', 124], ['disco', 118], ['drill', 142], ['trap', 140], ['reggaeton', 94],
+  ['dancehall', 98], ['dub', 75], ['reggae', 78]];
+
+function tempoOf(g) {
+  for (const name of lineage(g)) {
+    const hit = TEMPOS.find(([word]) => name.toLowerCase().includes(word));
+    if (hit) return hit[1];
+  }
+  return null;
+}
+
+// Hands the scene whatever is on the card now. The preview is measured on the
+// side; until that is done the scene moves by guesswork.
+function stageTrack() {
+  if (!staged || !focus) return;
+  const track = queue[queueAt];
+  $('scenewhere').textContent = `${focus.g.name} · ${yearNow()}`;
+  $('scenetitle').textContent = track ? track.title : focus.g.name;
+  $('sceneartist').textContent = track ? `${track.artist}${track.year ? ' · ' + track.year : ''}` : 'no preview here';
+  $('scenevibe').textContent = track ? 'listening…' : '';
+  $('scenelike').setAttribute('aria-pressed', $('like').getAttribute('aria-pressed'));
+  const key = track ? track.preview : focus.id;
+  stage.setTrack({ key, art: track?.art, word: focus.g.name, colour: focus.color });
+  if (!track) return;
+  analyse(track.preview, tempoOf(focus.g)).then((heardIt) => {
+    if (queue[queueAt] !== track) return;
+    stage.setAnalysis(key, heardIt);
+    $('scenevibe').textContent = heardIt ? heardIt.words.join(' · ') : 'could not read this one, so it moves by guesswork';
+  });
+}
+
+// Called from a tap, so the sound can be switched on with it.
+function setStage(open) {
+  if (open && !stage) {
+    try {
+      stage = new Scene($('stage'));
+    } catch (err) {
+      console.warn(err);
+      return toast('This browser cannot draw the record.');
+    }
+  }
+  staged = open;
+  $('scene').hidden = !open;
+  if (!open) return;
+  stage.resize();
+  if (!player.on) setSound(true);
+  stageTrack();
+}
+
 // The button says what the sound is doing, not just that the switch is on.
 function soundLabel(state) {
   if (player.on) $('sound').textContent = `Sound on · ${state}`;
@@ -781,6 +843,7 @@ cv.addEventListener('wheel', (e) => {
 
 window.addEventListener('keydown', (e) => {
   if (e.target === $('q')) return;
+  if (e.key === 'Escape' && staged) return setStage(false);
   if (e.key === '/') { e.preventDefault(); $('q').focus(); return; }
   if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
     e.preventDefault();
@@ -1000,6 +1063,14 @@ $('unpin').onclick = () => setLens(null);
 $('sound').onclick = () => setSound(!player.on);
 $('skip').onclick = () => advance(true);
 $('ride').onclick = () => setRide(!ride);
+$('see').onclick = () => setStage(true);
+$('see').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') setStage(true); };
+$('sceneclose').onclick = () => setStage(false);
+$('sceneskip').onclick = () => advance(true);
+$('scenelike').onclick = () => {
+  $('like').click();
+  $('scenelike').setAttribute('aria-pressed', $('like').getAttribute('aria-pressed'));
+};
 $('like').onclick = () => {
   const track = queue[queueAt];
   if (!track || !focus) return;
@@ -1015,7 +1086,7 @@ $('like').onclick = () => {
 
 async function start() {
   resize();
-  window.addEventListener('resize', resize);
+  window.addEventListener('resize', () => { resize(); if (staged) stage.resize(); });
   genres = await (await fetch('data/genres.json')).json();
   dated = genres.filter((g) => g.year);
   for (const g of dated) byId.set(g.id, g);

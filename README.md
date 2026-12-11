@@ -12,10 +12,13 @@ Music genres drawn as rails through time. Each genre is a line that branches off
 - **Start anywhere.** Search takes a genre (`drill`), an artist or DJ (`tiësto`), a place (`detroit`), a year, or a night (`pirate station 2013`).
 - **Move on.** `↓` plays the next record further down the same rail.
 - **Ride.** The chart carries you forward in time, taking switches onto genres that grew out of the one you are on. `♥` pulls it towards what you keep.
+- **See the record.** Tap the sleeve and it is printed as halftone dots in four inks. The dots are particles: they leave the sleeve and become a globe of spectrum hoops, a record whose grooves are the song's loudness, a landscape, the genre's name. The preview is measured first (tempo, beats, spectrum), so everything moves on the song's own beat.
+
+![The globe: sixty hoops, each a slice of the spectrum](docs/scene.png)
 
 ## Run it
 
-No build step and no API keys: plain ES modules and a canvas.
+No build step and no API keys: plain ES modules, a canvas for the chart and WebGL 2 for the record.
 
 ```sh
 python3 tools/serve.py        # http://127.0.0.1:4747/
