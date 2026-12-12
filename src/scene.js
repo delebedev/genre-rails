@@ -310,6 +310,7 @@ export class Scene {
     this.next = null;       // a track waiting for the dots to scatter before it takes over
     this.held = null;       // the formation frozen while they scatter
     this.clock = 0;         // seconds into the track
+    this.seek = 0;          // where to start the next track's clock (for screenshots)
     this.chaos = 1;         // 1: scattered. They gather on arrival.
     this.live = 0;          // how much the measured song (not guesswork) drives things
     this.artMix = 1;
@@ -456,7 +457,8 @@ export class Scene {
         this.key = next.key;
         this.analysis = null;
         this.live = 0;
-        this.clock = 0;
+        this.clock = this.seek;
+        this.seek = 0;
         [this.arts[0], this.arts[1]] = [this.arts[1], this.arts[0]];
         this.paint(1, next.image || this.plain('#22305a'));
         gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.arts[0]);

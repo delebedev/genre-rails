@@ -165,7 +165,7 @@ export function buildLayout(byId, primary, shown) {
       // siblings in one ink still differ a little, so neighbouring rails separate
       const color = `hsl(${h + ((k % 5) - 2) * 4} ${Math.max(10, s - (k % 3) * 4)}% ${Math.max(28, Math.min(64, l + (((k >> 3) % 5) - 2) * 4))}%)`;
       nodes.set(id, {
-        id, g, lane, x: lane, u0: start.get(id), root, color, seed: k,
+        id, g, lane, x: lane, u0: start.get(id), root, color, seed: k, ink: ink.get(id),
         parent: isRoot ? null : primary.get(id),
         w: Math.max(3, Math.min(13, 3 + Math.log10(g.pop + 1) * 2.3)),
       });

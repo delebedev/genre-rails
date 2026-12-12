@@ -2,7 +2,7 @@ import { buildLayout, primaryParents, timeU, yearAtU, YEAR0, YEAR1 } from './lay
 import { findArtist, Player, spelling, tracksFor, warm } from './sound.js';
 import { lookup, norm, parseQuery, placeMatch, rankGenres } from './search.js';
 import { Scene } from './scene.js';
-import { analyse } from './vibe.js';
+import { analyse, hear } from './vibe.js';
 
 // The chart is a fixed needle over a sliding sheet: a horizontal line marks
 // "now playing", dragging the sheet sideways tunes across genres and dragging
@@ -56,6 +56,11 @@ let playing = null;               // where the queue came from: { g, year, key }
 let lineup = [];                  // the next stops, records found ahead of time: { id, year, tracks }
 let trackTimer = 0, sproutTimer = 0, hashTimer = 0, toastTimer = 0, aboutTimer = 0, rideTimer = 0, aheadTimer = 0;
 let stage = null, staged = false; // the scene that shows a record, and whether it is open
+// For tools/shots.mjs: "?scene=12" opens the scene on arrival, without a tap
+// and without sound, as if 12 seconds into the track. "?sound" asks for sound
+// on arrival, which only a browser told to allow that will give.
+let shot = new URLSearchParams(location.search).get('scene');
+let groove = null;                // the record now sounding, measured and cut into its rail: { key, id, u, a, grown }
 let ride = null;                  // the chart is carrying the listener: { stops, streak, seen }
 let hurry = false;                // the needle was sent somewhere, not dragged: no need to wait for it to settle
 let arrivedAt = 0;
@@ -97,7 +102,10 @@ function relayout(at = performance.now()) {
   const old = layout.nodes;
   const anchor = focus && old.get(focus.id);
   const next = buildLayout(byId, primary, shown);
-  for (const n of next.nodes.values()) n.t0 = old.get(n.id)?.t0 ?? at;
+  for (const n of next.nodes.values()) {
+    n.t0 = old.get(n.id)?.t0 ?? at;
+    n.inked = old.get(n.id)?.inked ?? 0;
+  }
   if (anchor && next.nodes.has(anchor.id)) {
     // keep the rail under the needle where it is; the rest shuffles around it
     const shift = (next.nodes.get(anchor.id).x - anchor.x) * LANE;
@@ -153,6 +161,81 @@ function trace(x, yStart, parentX, elbow, yEnd) {
   ctx.lineTo(x, yEnd);
 }
 
+// A rail off the route is printed as a tint: a screen of dots in its ink, the
+// way a press makes a lighter colour. Each ink has its own screen angle, so
+// two tints crossing make a rosette instead of a blot. The screen belongs to
+// the sheet: it moves with the rails and its dots grow as you zoom in.
+const SCREEN_ANGLES = [15, 75, 0, 45].map((deg) => deg * Math.PI / 180);
+const screens = new Map();
+let screenCell = 0;
+// A device that cannot keep up gets flat tints instead (see `frame`).
+// "?tints=flat" or "?tints=screen" in the address settles it by hand.
+const tintsAsked = new URLSearchParams(location.search).get('tints');
+let plainTints = tintsAsked === 'flat';
+
+function screen(color, ink, z) {
+  const pitch = Math.max(3, Math.min(9, 4.2 * z));
+  const cell = Math.max(4, Math.round(pitch * DPR));
+  if (cell !== screenCell) {
+    screens.clear();
+    screenCell = cell;
+  }
+  let pattern = screens.get(color);
+  if (!pattern) {
+    const tile = document.createElement('canvas');
+    tile.width = tile.height = cell;
+    const c = tile.getContext('2d');
+    c.fillStyle = color;
+    c.beginPath();
+    c.arc(cell / 2, cell / 2, cell * 0.41, 0, Math.PI * 2); // prints at about half strength
+    c.fill();
+    pattern = ctx.createPattern(tile, 'repeat');
+    screens.set(color, pattern);
+  }
+  const angle = SCREEN_ANGLES[(ink + 4) % 4];
+  pattern.setTransform(new DOMMatrix().translateSelf(sx(0), sy(0)).rotateSelf(0, 0, angle * 180 / Math.PI).scaleSelf(pitch / cell));
+  return pattern;
+}
+
+// The record that is sounding is cut into its rail like a groove: the rail
+// swells with how loud each moment is, and the whole record slides up under
+// the needle as it plays, so what you hear is what is passing the line.
+function cutGroove() {
+  const track = queue[queueAt];
+  if (!track || !playing || !player.on || player.track !== track) return null;
+  if (groove?.key !== track.preview) {
+    const u = Math.abs(cam.tu - timeU(playing.year)) < 1 ? cam.tu : timeU(playing.year);
+    const mine = groove = { key: track.preview, id: playing.g.id, u, a: null, grown: 0 };
+    analyse(track.preview, tempoOf(playing.g)).then((a) => { mine.a = a; });
+  }
+  return groove.a ? groove : null;
+}
+
+function drawGroove(cut, z) {
+  const n = layout.nodes.get(cut.id);
+  if (!n || n.sw === undefined || n.dim) return;
+  const { a } = cut;
+  cut.grown += (1 - cut.grown) * 0.08;
+  const now = player.audio.currentTime || 0;
+  const perSecond = 15 * z; // px of rail for a second of record
+  const fps = a.frames / a.duration;
+  const x = sx(n.x), y0 = sy(cut.u);
+  const top = Math.max(-20, y0 - now * perSecond), bottom = Math.min(H + 20, y0 + (a.duration - now) * perSecond);
+  if (bottom <= top) return;
+  const edge = [];
+  for (let y = top; y <= bottom; y += 1.5) {
+    const s = now + (y - y0) / perSecond;
+    const f = Math.max(0, Math.min(a.frames - 1, Math.round(s * fps)));
+    const ends = Math.min(1, s / 0.5, (a.duration - s) / 0.5); // tapers in and out
+    edge.push(y, n.sw / 2 + Math.max(0, ends) * cut.grown * (1.5 + (a.loud[f] ** 2 * 12 + a.thump[f] * 7) * z));
+  }
+  ctx.fillStyle = n.color;
+  ctx.beginPath();
+  for (let i = 0; i < edge.length; i += 2) ctx.lineTo(x + edge[i + 1], edge[i]);
+  for (let i = edge.length - 2; i >= 0; i -= 2) ctx.lineTo(x - edge[i + 1], edge[i]);
+  ctx.fill();
+}
+
 function draw(t) {
   const z = cam.z;
   const elbow = 26 * z;
@@ -160,6 +243,14 @@ function draw(t) {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.fillStyle = PAPER;
   ctx.fillRect(0, 0, W, H);
+
+  // The line you are on is printed solid: the way history got here from the
+  // root, this rail to the end of the sheet, and what branches off it.
+  const solidTo = new Map(); // rail id -> the height on screen where its solid ink stops
+  for (let n = focus, child = null; n; child = n, n = n.parent && layout.nodes.get(n.parent)) {
+    solidTo.set(n.id, child ? sy(child.u0) - elbow / 2 : Infinity);
+  }
+  if (focus) for (const id of branches.get(focus.id) || []) solidTo.set(id, Infinity);
 
   ctx.strokeStyle = 'rgba(0,0,0,.13)';
   ctx.lineWidth = 1;
@@ -187,21 +278,48 @@ function draw(t) {
     if (Math.max(x, parentX) < -40 || Math.min(x, parentX) > W + 40 || yEnd < -40 || yStart - elbow > H + 40) continue;
     n.sx = x; n.sy0 = yStart; n.sy1 = yEnd; n.sw = Math.max(1.5, n.w * z);
     n.dim = !!place && !place.has(n.id);
-    ctx.globalAlpha = n.dim ? 0.14 : 1;
-    ctx.strokeStyle = n.color;
+    const cut = solidTo.get(n.id);
+    n.inked += ((cut === undefined ? 0 : 1) - n.inked) * 0.2;
+    if (n.inked < 0.01) n.inked = 0; else if (n.inked > 0.99) n.inked = 1;
+    const strength = n.dim ? 0.14 : 1;
+    const tint = plainTints ? n.color : screen(n.color, n.ink, z);
     ctx.lineWidth = n.sw;
     ctx.beginPath();
     trace(x, yStart, parentX, elbow, yEnd);
-    ctx.stroke();
+    if (n.inked < 1) {
+      ctx.globalAlpha = strength * (1 - n.inked) * (plainTints ? 0.45 : 1);
+      ctx.strokeStyle = tint;
+      ctx.stroke();
+    }
+    if (n.inked > 0) {
+      const split = cut !== undefined && cut < yEnd;
+      for (const part of split ? ['solid', 'tint'] : ['solid']) {
+        if (split) {
+          ctx.save();
+          ctx.beginPath();
+          if (part === 'solid') ctx.rect(-9999, -9999, 19998, cut + 9999); else ctx.rect(-9999, cut, 19998, 9999);
+          ctx.clip();
+          ctx.beginPath();
+          trace(x, yStart, parentX, elbow, yEnd);
+        }
+        ctx.globalAlpha = strength * n.inked * (part === 'tint' && plainTints ? 0.45 : 1);
+        ctx.strokeStyle = part === 'solid' ? n.color : tint;
+        ctx.stroke();
+        if (split) ctx.restore();
+      }
+    }
+    n.solidTo = n.inked > 0.5 ? (cut ?? Infinity) : -Infinity;
     visible.push(n);
   }
-  ctx.globalCompositeOperation = 'source-over';
   ctx.globalAlpha = 1;
+  const cut = cutGroove();
+  if (cut) drawGroove(cut, z);
+  ctx.globalCompositeOperation = 'source-over';
 
   // something is always moving down the line
   ctx.strokeStyle = 'rgba(240,233,214,.75)';
   for (const n of visible) {
-    if (n.dim || n.sy1 - n.sy0 < 24) continue;
+    if (n.dim || n.sy1 - n.sy0 < 24 || n.solidTo !== Infinity) continue;
     ctx.lineWidth = Math.max(1, n.sw * 0.3);
     ctx.setLineDash([9 * z, 150 * z]);
     ctx.lineDashOffset = -((t * 0.035 + (n.seed % 160)) * z);
@@ -313,7 +431,7 @@ function draw(t) {
   const taken = [];
   const order = visible.slice().sort((a, b) => (b === focus) - (a === focus) || b.g.pop - a.g.pop);
   for (const n of order) {
-    if (n.dim && n !== focus) continue;
+    if (n.dim || n === focus) continue; // the rail in focus is named on the needle
     const text = n.g.name.toUpperCase();
     const length = ctx.measureText(text).width + 10;
     const top = Math.max(n.sy0 + 6, 62);
@@ -352,18 +470,6 @@ function draw(t) {
     ctx.fill();
   }
 
-  // decades in the margin
-  ctx.font = `700 30px ${DISPLAY}`;
-  for (const year of DECADES) {
-    const y = sy(timeU(year));
-    if (y < 70 || y > H + 20 || Math.abs(y - needleY) < 30) continue;
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = PAPER;
-    ctx.strokeText(String(year), 14, y + 2);
-    ctx.fillStyle = INK;
-    ctx.fillText(String(year), 14, y + 2);
-  }
-
   // the needle
   ctx.strokeStyle = INK;
   ctx.lineWidth = 2;
@@ -379,7 +485,8 @@ function draw(t) {
     ctx.fill();
   }
   if (focus) {
-    const beat = player.playing ? 2.5 * Math.abs(Math.sin(t * 0.006)) : 0;
+    // the dot kicks with the drum once the record has been measured
+    const beat = !player.playing ? 0 : cut ? 4 * hear(cut.a, player.audio.currentTime).kick : 2.5 * Math.abs(Math.sin(t * 0.006));
     ctx.beginPath();
     ctx.arc(sx(focus.x), needleY, 8 + beat, 0, Math.PI * 2);
     ctx.fill();
@@ -387,16 +494,55 @@ function draw(t) {
     ctx.strokeStyle = PAPER;
     ctx.stroke();
   }
+  // decades in the margin
+  ctx.font = `700 30px ${DISPLAY}`;
+  for (const year of DECADES) {
+    const y = sy(timeU(year));
+    if (y < 70 || y > H + 20 || Math.abs(y - needleY) < 30) continue;
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = PAPER;
+    ctx.strokeText(String(year), 14, y + 2);
+    ctx.fillStyle = INK;
+    ctx.fillText(String(year), 14, y + 2);
+  }
+
+  // two black tags on the needle say where it is: when, and on which rail
   const label = String(yearNow());
   ctx.font = `700 22px ${DISPLAY}`;
   const tagW = ctx.measureText(label).width + 20;
   ctx.fillStyle = INK;
   ctx.fillRect(12, needleY - 17, tagW, 34);
+  if (focus) {
+    const name = focus.g.name.toUpperCase();
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '1px';
+    const nameW = ctx.measureText(name).width + 20;
+    const x = sx(focus.x);
+    // to the right of the dot, or to its left if that would run off the sheet
+    const left = x + 18 + nameW > W - 8 ? x - 18 - nameW : x + 18;
+    ctx.fillRect(left, needleY - 17, nameW, 34);
+    ctx.fillStyle = PAPER;
+    ctx.fillText(name, left + 10, needleY + 2);
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+  }
   ctx.fillStyle = PAPER;
   ctx.fillText(label, 22, needleY + 2);
 }
 
+let lastFrame = 0, frames = 0, slowFrames = 0;
+
 function frame(t) {
+  // Screens cost more to draw than flat ink. A device that spends most of two
+  // seconds under 25 frames a second with them gets flat tints for the rest
+  // of the visit. One long frame (a record being measured) does not count.
+  const gap = t - lastFrame;
+  lastFrame = t;
+  if (!plainTints && !tintsAsked && !staged && gap < 250) {
+    if (gap > 40) slowFrames++;
+    if (++frames === 90) {
+      if (slowFrames > 60) plainTints = true;
+      frames = slowFrames = 0;
+    }
+  }
   const k = dragging ? 1 : 0.16;
   cam.x += (cam.tx - cam.x) * k;
   cam.u += (cam.tu - cam.u) * k;
@@ -684,6 +830,10 @@ function setQueue(g, year, list) {
   failures = 0;
   showTrack();
   arrived();
+  if (shot !== null && setStage(true, true)) {
+    stage.seek = Number(shot) || 0;
+    shot = null;
+  }
 }
 
 // A record has been found (or not) for a stop.
@@ -819,21 +969,23 @@ function stageTrack() {
 }
 
 // Called from a tap, so the sound can be switched on with it.
-function setStage(open) {
+function setStage(open, quiet = false) {
   if (open && !stage) {
     try {
       stage = new Scene($('stage'));
     } catch (err) {
       console.warn(err);
-      return toast('This browser cannot draw the record.');
+      toast('This browser cannot draw the record.');
+      return false;
     }
   }
   staged = open;
   $('scene').hidden = !open;
-  if (!open) return;
+  if (!open) return false;
   stage.resize();
-  if (!player.on) setSound(true);
+  if (!player.on && !quiet) setSound(true);
   stageTrack();
+  return true;
 }
 
 // The button says what the sound is doing, not just that the switch is on.
@@ -1206,11 +1358,15 @@ async function start() {
   layout = buildLayout(byId, primary, shown);
   // history unrolls from the top on arrival: oldest rails first
   const t = performance.now();
-  for (const n of layout.nodes.values()) n.t0 = t + n.u0 * 9;
+  for (const n of layout.nodes.values()) {
+    n.t0 = t + n.u0 * 9;
+    n.inked = 0;
+  }
   cam.x = cam.tx = layout.nodes.get(first.id).x * LANE;
   cam.u = Math.max(0, timeU(first.year) - 30);
   flyTo(first.id, Number(year) || (id ? undefined : 1994));
   refreshNext();
+  if (new URLSearchParams(location.search).has('sound')) setSound(true);
   requestAnimationFrame(frame);
 }
 
